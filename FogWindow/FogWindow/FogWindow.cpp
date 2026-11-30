@@ -11,10 +11,9 @@ constexpr int resolutionScale = 8;
 
 constexpr int cellSize = 32 / resolutionScale;
 constexpr int gridHeight = 8 * resolutionScale;
-constexpr int gridWidth = 16 * resolutionScale;
+constexpr int gridWidth = 32 * resolutionScale;
 
 const int cellCount = gridWidth * gridHeight;
-std::vector<float> fog(cellCount, 0.0f);
 std::vector<float> velocityX(cellCount, 0.0f);
 std::vector<float> velocityY(cellCount, 0.0f);
 std::vector<bool> solid(cellCount, false);
@@ -24,6 +23,7 @@ using AirCell = std::array<float, 9>;
 constexpr int directionX[] = { 0, 1, 0, -1,  0, 1, -1, -1,  1 };
 constexpr int directionY[] = { 0, 0, 1,  0, -1, 1,  1, -1, -1 };
 constexpr int opposite[]   = { 0, 3, 4,  1,  2, 7,  8,  5,  6 };
+constexpr int reflectY[] = { 0, 1, 4, 3, 2, 8, 7, 6, 5 };
 
 constexpr AirCell weights = {
     4.0f / 9.0f,
@@ -31,7 +31,7 @@ constexpr AirCell weights = {
     1.0f / 36.0f, 1.0f / 36.0f, 1.0f / 36.0f, 1.0f / 36.0f
 };
 
-constexpr float inletSpeed = 0.07;
+constexpr float inletSpeed = 0.10f;
 constexpr float relaxationTime = 0.58f;
 
 std::vector<AirCell> air(cellCount);
@@ -112,7 +112,7 @@ void stepAir()
 
                 if (sourceRow < 0 || sourceRow >= gridHeight)
                 {
-                    nextAir[index][d] = afterCollision[index][opposite[d]];
+                    nextAir[index][d] = afterCollision[index][reflectY[d]];
                 }
                 else if (sourceColumn < 0 || sourceColumn >= gridWidth)
                 {
@@ -156,7 +156,21 @@ int main()
             const float dy = row - cylinderY;
 
             solid[index] = dx * dx + dy * dy <= cylinderRadius * cylinderRadius;
-            air[index] = equilibrium(1.0f, inletSpeed, 0.0f);
+            
+            // Start with a small upward nudge just behind the cylinder.
+            constexpr float nudgeRadius = 5.0f;
+            const float nudgeX = dx - (cylinderRadius + 5.0f);
+            const float nudgeY = dy - 2.0f;
+            const float distanceSquared = nudgeX * nudgeX + nudgeY * nudgeY;
+
+            float initialVy = 0.0f;
+            if (!solid[index] && distanceSquared < nudgeRadius * nudgeRadius)
+            {
+                const float falloff = 1.0f - distanceSquared / (nudgeRadius * nudgeRadius);
+                initialVy = -0.02f * falloff;
+            }
+
+            air[index] = equilibrium(1.0f, inletSpeed, initialVy);
         }
     }
 
@@ -178,7 +192,7 @@ int main()
     }
 
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Fog Window", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
-        CW_USEDEFAULT, 640, 480, nullptr, nullptr, wc.hInstance, nullptr);
+        CW_USEDEFAULT, 1100, 360, nullptr, nullptr, wc.hInstance, nullptr);
 
     if (hwnd == nullptr)
     {
@@ -217,7 +231,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     if (uMsg == WM_TIMER && wParam == 1)
     {
-        for (int substep = 0; substep < 4; ++substep)
+        for (int substep = 0; substep < 32; ++substep)
         {
             stepAir();
         }
@@ -241,6 +255,29 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         PAINTSTRUCT paint{};
 
         HDC hdc = BeginPaint(hwnd, &paint);
+
+        const int width = gridWidth * cellSize;
+        const int height = gridHeight * cellSize;
+
+        HDC bufferDC = CreateCompatibleDC(hdc);
+        HBITMAP bufferBitmap = CreateCompatibleBitmap(hdc, width, height);
+
+        if (!bufferDC || !bufferBitmap)
+        {
+            if (bufferBitmap) DeleteObject(bufferBitmap);
+            if (bufferDC) DeleteDC(bufferDC);
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
+
+        HGDIOBJ previousBitmap = SelectObject(bufferDC, bufferBitmap);
+        if (!previousBitmap)
+        {
+            DeleteObject(bufferBitmap);
+            DeleteDC(bufferDC);
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
 
         for (int row = 0; row < gridHeight; row++)
         {
@@ -293,11 +330,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     
                 HBRUSH hbrush = CreateSolidBrush(cellColor);
 
-                FillRect(hdc, &square, hbrush);
+                FillRect(bufferDC, &square, hbrush);
 
                 DeleteObject(hbrush);
             }
         }
+        BitBlt(hdc, 0, 0, width, height, bufferDC, 0, 0, SRCCOPY);
+
+        SelectObject(bufferDC, previousBitmap);
+        DeleteObject(bufferBitmap);
+        DeleteDC(bufferDC);
+
         EndPaint(hwnd, &paint);
         return 0;
     }
