@@ -144,7 +144,7 @@ void stepAir()
 int main()
 {
     constexpr float cylinderX = 32.0f;
-    constexpr float cylinderY = 31.5f;
+    constexpr float cylinderY = 33.5f;
     constexpr float cylinderRadius = 8.0f;
 
     for (int row = 0; row < gridHeight; ++row)
@@ -255,17 +255,40 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
                 const int index = row * gridWidth + column;
 
-                const float vx = velocityX[index];
-                const float vy = velocityY[index];
-                const float speed = std::sqrt(vx * vx + vy * vy);
-                const int shade = static_cast<int>(
-                    std::clamp(speed / 0.15f, 0.0f, 1.0f) * 190.0f);
-
-                COLORREF cellColor = RGB(shade, shade, shade);
+                COLORREF cellColor = RGB(20, 20, 20);
 
                 if (solid[index])
                 {
                     cellColor = RGB(65, 110, 160);
+                }
+                else if (row > 0 && row < gridHeight - 1 &&
+                    column > 0 && column < gridWidth - 1)
+                {
+                    const int left = index - 1;
+                    const int right = index + 1;
+                    const int above = index - gridWidth;
+                    const int below = index + gridWidth;
+
+                    if (!solid[left] && !solid[right] && !solid[above] && !solid[below])
+                    {
+                        const float verticalChangeAcrossX =
+                            (velocityY[right] - velocityY[left]) * 0.5f;
+                        const float horizontalChangeAcrossY =
+                            (velocityX[below] - velocityX[above]) * 0.5f;
+
+                        const float vorticity = verticalChangeAcrossX - horizontalChangeAcrossY;
+                        const float strength = std::clamp(std::abs(vorticity) / 0.03f, 0.0f, 1.0f);
+                        const int brightness = static_cast<int>(215.0f * strength);
+
+                        if (vorticity > 0.0f)
+                        {
+                            cellColor = RGB(20 + brightness, 20 + brightness / 3, 20);
+                        }
+                        else
+                        {
+                            cellColor = RGB(20, 20 + brightness / 2, 20 + brightness);
+                        }
+                    }
                 }
                     
                 HBRUSH hbrush = CreateSolidBrush(cellColor);
