@@ -1,12 +1,75 @@
 #include <iostream>
 #include <Windows.h>
 #include <vector>
+#include <cmath>
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
+constexpr int resolutionScale = 8;
+
+constexpr int cellSize = 32 / resolutionScale;
+constexpr int gridHeight = 8 * resolutionScale;
+constexpr int gridWidth = 16 * resolutionScale;
+
+const int cellCount = gridWidth * gridHeight;
+std::vector<float> fog(cellCount, 0.0f);
+std::vector<float> velocityX(cellCount, 0.0f);
+std::vector<float> velocityY(cellCount, 0.0f);
+std::vector<bool> solid(cellCount, false);
 
 int main()
 {
+    for (int row = 0; row < gridHeight; ++row)
+    {
+        for (int column = 0; column < gridWidth; ++column)
+        {
+            const int index = row * gridWidth + column;
+            const int layoutRow = row / resolutionScale;
+            const int layoutColumn = column / resolutionScale;
+
+            solid[index] = layoutColumn == 5 &&
+                (layoutRow == 5 || layoutRow == 6);
+
+            if (layoutRow >= 4)
+            {
+                velocityX[index] = 0.5f;
+            }
+
+            if (layoutRow == 4 && (layoutColumn == 3 || layoutColumn == 4))
+            {
+                velocityY[index] = -0.5f;
+            }
+            else if ((layoutRow == 6 || layoutRow == 7) && layoutColumn == 4)
+            {
+                velocityY[index] = 0.5f;
+            }
+            else if (layoutColumn >= 7 && layoutRow == 5)
+            {
+                velocityY[index] = 0.2f;
+            }
+            else if (layoutColumn >= 7 && layoutRow == 6)
+            {
+                velocityY[index] = -0.2f;
+            }
+
+            // Measure from the center of the vortex in the original layout's units.
+            const float offsetX = (column + 0.5f) / resolutionScale - 9.0f;
+            const float OffsetY = (row + 0.5f) / resolutionScale - 5.5f;
+            constexpr float radius = 2.5f;
+            const float distance = std::sqrt(offsetX * offsetX + OffsetY * OffsetY);
+
+            if (distance < radius)
+            {
+                const float blend = 1.0f - distance / radius;
+                const float swirlX = -0.9f * OffsetY / radius;
+                const float swirlY = 0.9f * offsetX / radius;
+
+                velocityX[index] = velocityX[index] * (1.0f - blend) + swirlX * blend;
+                velocityY[index] = velocityY[index] * (1.0f - blend) + swirlY * blend;
+            }
+        }
+    }
+
     const wchar_t fogWindow[] = L"Fog Window";
 
     WNDCLASSW wc = {};
@@ -33,7 +96,6 @@ int main()
         return 1;
     }
 
-
     ShowWindow(hwnd, SW_SHOW);
 
     MSG message{};
@@ -57,28 +119,111 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         return 0;
     }
 
+    if (uMsg == WM_KEYDOWN && wParam == VK_SPACE)
+    {
+        SetTimer(hwnd, 1, 200 / resolutionScale, nullptr);
+        return 0;
+    }
+
+    if (uMsg == WM_TIMER && wParam == 1)
+    {
+        std::vector<float> nextFog = fog;
+        std::vector<float> horizontalFog = nextFog;
+
+        static int tickInCycle = 0;
+        constexpr int pulseLength = 8 * resolutionScale;
+        constexpr int cycleLength = 32 * resolutionScale;
+
+        const bool inletOn = tickInCycle < pulseLength;
+
+        for (int row = 0; row < gridHeight; row++)
+        {
+            for (int column = 0; column < gridWidth; column++)
+            {
+                const int index = row * gridWidth + column;
+
+                if (solid[index])
+                {
+                    horizontalFog[index] = 0.0f;
+                    continue;
+                }
+
+                if (column == 0)
+                {
+                    const float phase = 6.2831853f * tickInCycle / cycleLength;
+                    const float acrossInlet = static_cast<float>(row % resolutionScale)
+                        / resolutionScale;
+
+                    const float inletDensity =
+                        0.55f
+                        + 0.25f * std::sin(3.0f * phase + 4.0f * acrossInlet)
+                        + 0.15f * std::sin(5.0f * phase - 6.0f * acrossInlet);
+
+                    horizontalFog[index] =
+                        (row / resolutionScale == 5) ? inletDensity : 0.0f;
+                }
+                else
+                {
+                    const float speed = velocityX[index];
+                    const int sourceColumn = column + (speed < 0.0f ? 1 : -1);
+                    const float weight = speed < 0.0f ? -speed : speed;
+
+                    float sourceDensity = 0.0f;
+                    if (sourceColumn >= 0 && sourceColumn < gridWidth)
+                    {
+                        const int sourceIndex = row * gridWidth + sourceColumn;
+                        if (!solid[sourceIndex])
+                        {
+                            sourceDensity = fog[sourceIndex];
+                        }
+                    }
+
+                    horizontalFog[index] =
+                        fog[index] * (1.0f - weight) + sourceDensity * weight;
+                }
+            }
+        }
+    
+
+        for (int row = 0; row < gridHeight; row++)
+        {
+            for (int column = 0; column < gridWidth; column++)
+            {
+                const int index = row * gridWidth + column;
+
+                if (solid[index])
+                {
+                    nextFog[index] = 0.0f;
+                    continue;
+                }
+
+                const float verticalSpeed = velocityY[index];
+                const int sourceRow = row + (verticalSpeed < 0.0f ? 1 : -1);
+                const float weight = verticalSpeed < 0.0f ? -verticalSpeed : verticalSpeed;
+
+                float sourceDensity = 0.0f;
+                if (sourceRow >= 0 && sourceRow < gridHeight)
+                {
+                    const int sourceIndex = sourceRow * gridWidth + column;
+                    if (!solid[sourceIndex])
+                    {
+                        sourceDensity = horizontalFog[sourceIndex];
+                    }
+                }
+
+                nextFog[index] =
+                    horizontalFog[index] * (1.0f - weight) + sourceDensity * weight;
+            }
+        }
+        fog = nextFog;
+        tickInCycle = (tickInCycle + 1) % cycleLength;
+        InvalidateRect(hwnd, nullptr, FALSE);
+
+        return 0;
+    }
+
     if (uMsg == WM_PAINT)
     {
-        const int cellSize = 32;
-
-        const int gridHeight = 8;
-        const int gridWidth = 8;
-
-        const int cellCount = gridWidth * gridHeight;
-
-        int testRow = 3;
-        int testColumn = 2;
-
-        int testRow2 = 4;
-        int testColumn2 = 1;
-
-        std::vector<float> fog(cellCount, 1.0f);
-
-        int testCell = testRow * gridWidth + testColumn;
-        int testCell2 = testRow2 * gridWidth + testColumn2;
-        fog[testCell] = 0.2f;
-        fog[testCell2] = 0.5;
-
         PAINTSTRUCT paint{};
 
         HDC hdc = BeginPaint(hwnd, &paint);
@@ -98,10 +243,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
                 const float density = fog[index];
 
-                int brushColor = static_cast<int>(density * 190.0f);
+                const int shade = static_cast<int>(std::sqrt(density) * 190.0f);
+                COLORREF cellColor = RGB(shade, shade, shade);
 
-
-                HBRUSH hbrush = CreateSolidBrush(RGB(brushColor, brushColor, brushColor));
+                if (solid[index])
+                {
+                    cellColor = RGB(65, 110, 160);
+                }
+                    
+                HBRUSH hbrush = CreateSolidBrush(cellColor);
 
                 FillRect(hdc, &square, hbrush);
 
@@ -113,6 +263,4 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     }
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
-    
-    
 

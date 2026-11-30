@@ -13,8 +13,8 @@ void printFog(int gridWidth, int gridHeight, const std::vector<float>& fog,
 
 int main()
 {
-    const int gridHeight = 16;
-    const int gridWidth = 48;
+    const int gridHeight = 8;
+    const int gridWidth = 8;
     const int cellCount = gridWidth * gridHeight;
 
     int playerRow = 8;
