@@ -2,6 +2,7 @@
 #include <Windows.h>
 #include <vector>
 #include <cmath>
+#include <algorithm>
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
@@ -30,14 +31,16 @@ int main()
             solid[index] = layoutColumn == 5 &&
                 (layoutRow == 5 || layoutRow == 6);
 
-            if (layoutRow >= 4)
-            {
-                velocityX[index] = 0.5f;
-            }
+            const float rowCenter = (row + 0.5f) / resolutionScale;
+            const float flowBlend = std::clamp((rowCenter - 3.0f) / 2.0f, 0.0f, 1.0f);
+            velocityX[index] = 0.5f * flowBlend * flowBlend * (3.0f - 2.0f * flowBlend);
 
-            if (layoutRow == 4 && (layoutColumn == 3 || layoutColumn == 4))
+            const float columnCenter = (column + 0.5f) / resolutionScale;
+
+            if (layoutRow == 4 && columnCenter >= 4.25f && columnCenter < 5.0f)
             {
-                velocityY[index] = -0.5f;
+                const float turn = (columnCenter - 4.25f) / (5.0f - 4.25f);
+                velocityY[index] = -0.5f * turn * turn * (3.0f - 2.0f * turn);
             }
             else if ((layoutRow == 6 || layoutRow == 7) && layoutColumn == 4)
             {
@@ -68,6 +71,48 @@ int main()
                 velocityY[index] = velocityY[index] * (1.0f - blend) + swirlY * blend;
             }
         }
+    }
+
+    for (int pass = 0; pass < 8; ++pass)
+    {
+        std::vector<float> smoothedX = velocityX;
+        std::vector<float> smoothedY = velocityY;
+
+        for (int row = 1; row < gridHeight - 1; ++row)
+        {
+            for (int column = 1; column < gridWidth - 1; ++column)
+            {
+                const int index = row * gridWidth + column;
+
+                if (solid[index])
+                {
+                    continue;
+                }
+
+                float sumX = 4.0f * velocityX[index];
+                float sumY = 4.0f * velocityY[index];
+                float totalWeight = 4.0f;
+                const int neighbors[] = {
+                    index - 1, index + 1, index - gridWidth, index + gridWidth
+                };
+
+                for (int neighbor : neighbors)
+                {
+                    if (!solid[neighbor])
+                    {
+                        sumX += velocityX[neighbor];
+                        sumY += velocityY[neighbor];
+                        totalWeight += 1.0f;
+                    }
+                }
+
+                smoothedX[index] = sumX / totalWeight;
+                smoothedY[index] = sumY / totalWeight;
+            }
+        }
+        
+        velocityX.swap(smoothedX);
+        velocityY.swap(smoothedY);
     }
 
     const wchar_t fogWindow[] = L"Fog Window";
@@ -131,10 +176,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         std::vector<float> horizontalFog = nextFog;
 
         static int tickInCycle = 0;
-        constexpr int pulseLength = 8 * resolutionScale;
+       /* constexpr int pulseLength = 8 * resolutionScale;*/
         constexpr int cycleLength = 32 * resolutionScale;
 
-        const bool inletOn = tickInCycle < pulseLength;
+        //const bool inletOn = tickInCycle < pulseLength;
 
         for (int row = 0; row < gridHeight; row++)
         {
@@ -151,8 +196,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 if (column == 0)
                 {
                     const float phase = 6.2831853f * tickInCycle / cycleLength;
-                    const float acrossInlet = static_cast<float>(row % resolutionScale)
-                        / resolutionScale;
+                    const float acrossInlet =
+                        (static_cast<float>(row % resolutionScale) + 0.5f) / resolutionScale;
+                    
+                    const float edgeFade = std::sin(3.14159265f * acrossInlet);
 
                     const float inletDensity =
                         0.55f
@@ -160,7 +207,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                         + 0.15f * std::sin(5.0f * phase - 6.0f * acrossInlet);
 
                     horizontalFog[index] =
-                        (row / resolutionScale == 5) ? inletDensity : 0.0f;
+                        (row / resolutionScale == 5) ? inletDensity * edgeFade : 0.0f;
                 }
                 else
                 {
